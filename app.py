@@ -1,14 +1,14 @@
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, filedialog
 from datetime import datetime
 import database
 
 # 建立程式視窗
 root = tk.Tk()
 root.title("智慧停車場系統")
-root.geometry("500x600")
+root.geometry("500x650")
 
-# 初始化本機 SQLite 資料庫（取代原本的 parking_records 字典）
+# 初始化本機 SQLite 資料庫
 database.init_db()
 
 # 柵門自動關閉計時器代碼
@@ -117,6 +117,7 @@ def on_click():
     if plate == "":
         messagebox.showwarning("提醒", "請先輸入車牌號碼！")
     elif database.is_parked(plate):
+        database.add_log(plate, None, datetime.now(), 0, 0, "DENIED_DUP")
         messagebox.showwarning("提醒", "這台車已經進場了！")
     else:
         entry_time = datetime.now()
@@ -146,6 +147,7 @@ def on_exit():
         entry_time = database.get_entry_time(plate)
 
         if entry_time is None:
+            database.add_log(plate, None, datetime.now(), 0, 0, "DENIED_NOT_FOUND")
             messagebox.showwarning(
                 "提醒",
                 "查無此車輛的進場紀錄！"
@@ -172,9 +174,68 @@ def on_exit():
                 f"停車費用：{parking_fee} 元"
             )
 
+            database.add_log(
+                plate,
+                entry_time,
+                exit_time,
+                charge_hours,
+                parking_fee,
+                "COMPLETED"
+            )
             database.remove_vehicle(plate)
             update_records()
             entry.delete(0, tk.END)
+
+
+# 開啟歷史紀錄與營收視窗
+def open_history_window():
+    win = tk.Toplevel(root)
+    win.title("歷史紀錄與營收")
+    win.geometry("680x420")
+
+    rows = database.get_logs()
+    total_revenue = sum(r[4] for r in rows if r[5] == "COMPLETED")
+    completed_count = sum(1 for r in rows if r[5] == "COMPLETED")
+
+    summary_label = tk.Label(
+        win,
+        text=f"已完成結算：{completed_count} 筆 ｜ 累計營收：{total_revenue} 元",
+        font=("Arial", 12, "bold")
+    )
+    summary_label.pack(pady=10)
+
+    def do_export():
+        path = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            filetypes=[("CSV 檔案", "*.csv")],
+            initialfile="parking_logs.csv"
+        )
+        if path:
+            database.export_logs_csv(path)
+            messagebox.showinfo("匯出成功", f"已匯出至：\n{path}")
+
+    export_btn = tk.Button(win, text="匯出 CSV", command=do_export, font=("Arial", 11))
+    export_btn.pack(pady=4)
+
+    frame = tk.Frame(win)
+    frame.pack(fill="both", expand=True, padx=12, pady=8)
+
+    sb = tk.Scrollbar(frame)
+    sb.pack(side="right", fill="y")
+
+    txt = tk.Text(frame, yscrollcommand=sb.set, font=("Arial", 10))
+    txt.pack(side="left", fill="both", expand=True)
+    sb.config(command=txt.yview)
+
+    if not rows:
+        txt.insert(tk.END, "目前尚無歷史紀錄。")
+    else:
+        for plate, entry_t, exit_t, hours, fee, status in rows:
+            txt.insert(
+                tk.END,
+                f"[{status}] 車牌：{plate} | 進場：{entry_t or '-'} | 出場：{exit_t or '-'} | {hours}hr | {fee}元\n"
+            )
+    txt.config(state="disabled")
 
 
 # 建立車輛進場按鈕
@@ -195,6 +256,16 @@ exit_button = tk.Button(
     font=("Arial", 12)
 )
 exit_button.pack(pady=5)
+
+
+# 建立查看歷史與營收按鈕
+history_button = tk.Button(
+    root,
+    text="查看歷史與營收",
+    command=open_history_window,
+    font=("Arial", 12)
+)
+history_button.pack(pady=5)
 
 
 # 啟動前先載入資料庫中的場內車輛
