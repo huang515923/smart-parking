@@ -1,16 +1,32 @@
-
 import tkinter as tk
 from tkinter import messagebox
 from datetime import datetime
+import database
 
 # 建立程式視窗
 root = tk.Tk()
 root.title("智慧停車場系統")
 root.geometry("500x600")
 
-# 儲存停車中的車輛資料
-# 車牌號碼是 key，進場時間是 value
-parking_records = {}
+# 初始化本機 SQLite 資料庫（取代原本的 parking_records 字典）
+database.init_db()
+
+# 柵門自動關閉計時器代碼
+gate_timer_id = None
+
+
+def set_gate_open(duration_ms=3000):
+    global gate_timer_id
+    if gate_timer_id is not None:
+        root.after_cancel(gate_timer_id)
+    gate_label.config(text="柵門狀態：開啟", fg="green")
+    gate_timer_id = root.after(duration_ms, close_gate)
+
+
+def close_gate():
+    global gate_timer_id
+    gate_timer_id = None
+    gate_label.config(text="柵門狀態：關閉", fg="red")
 
 
 # 顯示系統標題
@@ -69,24 +85,21 @@ records_text.pack(side="left", fill="both", expand=True)
 scrollbar.config(command=records_text.yview)
 
 
-# 更新目前場內車輛資訊
+# 更新目前場內車輛資訊（從 SQLite 讀取）
 def update_records():
-    # 更新目前車輛數量
+    active_records = database.get_all_active()
+
     count_label.config(
-        text=f"目前場內車輛：{len(parking_records)} 台"
+        text=f"目前場內車輛：{len(active_records)} 台"
     )
 
-    # 開放文字區域，準備更新內容
     records_text.config(state="normal")
     records_text.delete("1.0", tk.END)
 
-    # 如果場內沒有車輛
-    if len(parking_records) == 0:
+    if len(active_records) == 0:
         records_text.insert(tk.END, "目前沒有車輛停放。")
-
     else:
-        # 顯示每台車的車牌與進場時間
-        for plate, entry_time in parking_records.items():
+        for plate, entry_time in active_records:
             records_text.insert(
                 tk.END,
                 f"車牌號碼：{plate}\n"
@@ -94,126 +107,74 @@ def update_records():
                 f"{'-' * 35}\n"
             )
 
-    # 設定為唯讀，避免使用者修改車輛資訊
     records_text.config(state="disabled")
 
 
 # 模擬車輛進場
 def on_click():
-    # 取得輸入的車牌號碼
-    plate = entry.get().strip()
+    plate = database.normalize_plate(entry.get())
 
-    # 檢查是否輸入車牌
     if plate == "":
         messagebox.showwarning("提醒", "請先輸入車牌號碼！")
-
-    # 檢查車輛是否已經進場
-    elif plate in parking_records:
+    elif database.is_parked(plate):
         messagebox.showwarning("提醒", "這台車已經進場了！")
-
     else:
-        # 記錄車牌與進場時間
-        parking_records[plate] = datetime.now()
+        entry_time = datetime.now()
+        database.add_vehicle(plate, entry_time)
 
-        # 更新場內車輛資訊
         update_records()
+        set_gate_open(3000)
 
-        # 模擬柵門開啟
-        gate_label.config(
-            text="柵門狀態：開啟",
-            fg="green"
-        )
-
-        # 顯示進場成功訊息
         messagebox.showinfo(
             "進場成功",
             f"車牌辨識成功！\n"
             f"車牌號碼：{plate}\n"
+            f"進場時間：{entry_time.strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"柵門已開啟，請車輛通過。"
         )
 
-        # 模擬車輛通過後，柵門關閉
-        gate_label.config(
-            text="柵門狀態：關閉",
-            fg="red"
-        )
-
-        # 清空輸入框
         entry.delete(0, tk.END)
 
 
 # 模擬車輛出場
 def on_exit():
-    # 取得輸入的車牌號碼
-    plate = entry.get().strip()
+    plate = database.normalize_plate(entry.get())
 
-    # 檢查是否輸入車牌
     if plate == "":
         messagebox.showwarning("提醒", "請先輸入車牌號碼！")
-
-    # 檢查車輛是否有進場紀錄
-    elif plate not in parking_records:
-        messagebox.showwarning(
-            "提醒",
-            "查無此車輛的進場紀錄！"
-        )
-
     else:
-        # 取得進場時間
-        entry_time = parking_records[plate]
+        entry_time = database.get_entry_time(plate)
 
-        # 取得目前出場時間
-        exit_time = datetime.now()
+        if entry_time is None:
+            messagebox.showwarning(
+                "提醒",
+                "查無此車輛的進場紀錄！"
+            )
+        else:
+            exit_time = datetime.now()
+            total_seconds = max(0, int((exit_time - entry_time).total_seconds()))
 
-        # 計算停車總秒數
-        total_seconds = int(
-            (exit_time - entry_time).total_seconds()
-        )
+            hours, remainder = divmod(total_seconds, 3600)
+            minutes, seconds = divmod(remainder, 60)
 
-        # 換算成小時、分鐘與秒數
-        hours, remainder = divmod(total_seconds, 3600)
-        minutes, seconds = divmod(remainder, 60)
+            charge_hours = max(1, (total_seconds + 3599) // 3600)
+            parking_fee = charge_hours * 30
 
-        # 不滿一小時，以一小時計費
-        charge_hours = max(
-            1,
-            (total_seconds + 3599) // 3600
-        )
+            set_gate_open(3000)
 
-        # 每小時停車費 30 元
-        parking_fee = charge_hours * 30
+            messagebox.showinfo(
+                "車輛出場結算",
+                f"車牌號碼：{plate}\n"
+                f"進場時間：{entry_time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"出場時間：{exit_time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"停車時間：{hours} 小時 {minutes} 分鐘 {seconds} 秒\n"
+                f"計費時數：{charge_hours} 小時\n"
+                f"停車費用：{parking_fee} 元"
+            )
 
-        # 模擬柵門開啟
-        gate_label.config(
-            text="柵門狀態：開啟",
-            fg="green"
-        )
-
-        # 顯示出場結算資訊
-        messagebox.showinfo(
-            "車輛出場結算",
-            f"車牌號碼：{plate}\n"
-            f"進場時間：{entry_time.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"出場時間：{exit_time.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"停車時間：{hours} 小時 {minutes} 分鐘 {seconds} 秒\n"
-            f"計費時數：{charge_hours} 小時\n"
-            f"停車費用：{parking_fee} 元"
-        )
-
-        # 移除已出場的車輛紀錄
-        del parking_records[plate]
-
-        # 更新目前場內車輛資訊
-        update_records()
-
-        # 模擬車輛出場後，柵門關閉
-        gate_label.config(
-            text="柵門狀態：關閉",
-            fg="red"
-        )
-
-        # 清空輸入框
-        entry.delete(0, tk.END)
+            database.remove_vehicle(plate)
+            update_records()
+            entry.delete(0, tk.END)
 
 
 # 建立車輛進場按鈕
@@ -235,6 +196,9 @@ exit_button = tk.Button(
 )
 exit_button.pack(pady=5)
 
+
+# 啟動前先載入資料庫中的場內車輛
+update_records()
 
 # 啟動程式視窗
 root.mainloop()
